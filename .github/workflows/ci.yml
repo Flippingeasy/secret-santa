@@ -17,7 +17,9 @@ concurrency:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    # Pinned: this repo's Playwright version cannot install its browser on Ubuntu 26.04,
+    # which ubuntu-latest now points at. Revisit when upgrading Playwright.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       # Throwaway values for the database service below; nothing here is a real secret.
