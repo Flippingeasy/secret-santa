@@ -1,4 +1,31 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
+
+// The dashboard asks the server for the organizer session and the group's data.
+async function mockAdminDashboard(
+  page: Page,
+  group: { id: string; name: string; inviteCode: string }
+) {
+  await page.route("**/api/auth/session", (route) =>
+    route.fulfill({
+      json: {
+        authenticated: true,
+        isAdmin: true,
+        adminGroupId: group.id,
+        adminGroupName: group.name,
+        adminInviteCode: group.inviteCode,
+      },
+    })
+  );
+  await page.route("**/api/people?*", (route) =>
+    route.fulfill({ json: { people: [] } })
+  );
+  await page.route("**/api/assignments?*", (route) =>
+    route.fulfill({ json: { assignments: [] } })
+  );
+  await page.route(`**/api/groups/${group.id}`, (route) =>
+    route.fulfill({ json: { group: { plan: "free", maxParticipants: 10 } } })
+  );
+}
 
 test.describe("Home Page", () => {
   test("loads with correct title", async ({ page }) => {
@@ -10,8 +37,8 @@ test.describe("Home Page", () => {
     page,
   }) => {
     await page.goto("/");
-    const createLink = page.getByRole("link", { name: /Create New Group/i });
-    const joinLink = page.getByRole("link", { name: /Join Existing Group/i });
+    const createLink = page.getByRole("link", { name: /Create New Group/i }).first();
+    const joinLink = page.getByRole("link", { name: /Join Existing Group/i }).first();
     await expect(createLink).toBeVisible();
     await expect(joinLink).toBeVisible();
   });
@@ -52,14 +79,14 @@ test.describe("Home Page", () => {
     await page.goto("/");
     await expect(
       page.getByRole("heading", {
-        name: /Why Choose Our Secret Santa Generator/i,
+        name: /Why Choose Our Secret Santa App/i,
       })
     ).toBeVisible();
     await expect(
-      page.getByRole("heading", { name: /Automatic Assignment/i })
+      page.getByRole("heading", { name: /Smart Random Assignment/i })
     ).toBeVisible();
     await expect(
-      page.getByRole("heading", { name: /Wishlist Management/i })
+      page.getByRole("heading", { name: /Wishlist Manager/i })
     ).toBeVisible();
     await expect(
       page.getByRole("heading", { name: /Private & Secure/i })
@@ -68,7 +95,8 @@ test.describe("Home Page", () => {
 
   test("has structured data (JSON-LD)", async ({ page }) => {
     await page.goto("/");
-    const jsonLd = page.locator('script[type="application/ld+json"]');
+    // The first block describes the app; FAQ and HowTo blocks follow it.
+    const jsonLd = page.locator('script[type="application/ld+json"]').first();
     await expect(jsonLd).toBeAttached();
     const content = await jsonLd.textContent();
     expect(content).toBeTruthy();
@@ -79,18 +107,16 @@ test.describe("Home Page", () => {
 
   test("has CTA section with action links", async ({ page }) => {
     await page.goto("/");
-    await expect(
-      page.getByRole("heading", {
-        name: /Ready to Create Your Secret Santa Magic/i,
-      })
-    ).toBeVisible();
+    const cta = page.getByRole("region", {
+      name: /Ready to Create Your Secret Santa Magic/i,
+    });
     // CTA buttons link to /create and /join
     await expect(
-      page.getByRole("link", { name: /Start New Group/i })
-    ).toBeVisible();
+      cta.getByRole("link", { name: /Create New Group/i })
+    ).toHaveAttribute("href", "/create");
     await expect(
-      page.getByRole("link", { name: /Join Existing Group/i }).last()
-    ).toBeVisible();
+      cta.getByRole("link", { name: /Join Existing Group/i })
+    ).toHaveAttribute("href", "/join");
   });
 
   test("has footer", async ({ page }) => {
@@ -106,7 +132,7 @@ test.describe("Create Group Flow", () => {
   test("shows create group form", async ({ page }) => {
     await page.goto("/create");
     await expect(
-      page.getByRole("heading", { name: /Create Your Secret Santa Group/i })
+      page.getByRole("heading", { name: /Create Your Group/i })
     ).toBeVisible();
     await expect(page.getByLabel(/Group Name/i)).toBeVisible();
     await expect(page.getByLabel(/^Year$/i)).toBeVisible();
@@ -136,9 +162,12 @@ test.describe("Create Group Flow", () => {
     await page.getByLabel(/^Admin Password$/i).fill("abc");
     await page.getByLabel(/Confirm Password/i).fill("abc");
     await page.getByRole("button", { name: /Create Group/i }).click();
-    await expect(
-      page.getByText(/Admin password must be at least 6 characters/i)
-    ).toBeVisible();
+    // The input's minlength makes the browser refuse to submit the form.
+    const tooShort = await page
+      .getByLabel(/^Admin Password$/i)
+      .evaluate((el: HTMLInputElement) => el.validity.tooShort);
+    expect(tooShort).toBe(true);
+    await expect(page).toHaveURL(/\/create/);
   });
 
   test("has back to home link", async ({ page }) => {
@@ -168,10 +197,17 @@ test.describe("Create Group Flow", () => {
       });
     });
 
+    await mockAdminDashboard(page, {
+      id: "test-group-id",
+      name: "E2E Test Family",
+      inviteCode: "ABC123",
+    });
+
+    await page.getByRole("checkbox", { name: /I agree/i }).check();
     await page.getByRole("button", { name: /Create Group/i }).click();
 
-    // Should redirect to admin page
-    await expect(page).toHaveURL(/\/admin/);
+    // Should redirect to the organizer dashboard
+    await expect(page).toHaveURL(/\/admin\/dashboard/);
   });
 });
 
@@ -241,7 +277,7 @@ test.describe("Join Group Flow", () => {
       page.getByRole("button", { name: /Admin Portal/i })
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: /Participant Login/i })
+      page.getByRole("button", { name: /I'm a participant/i })
     ).toBeVisible();
   });
 
@@ -263,12 +299,12 @@ test.describe("Join Group Flow", () => {
 });
 
 test.describe("Login Page", () => {
-  test("redirects to home if no groupId in sessionStorage", async ({
+  test("redirects to the join page if no groupId in sessionStorage", async ({
     page,
   }) => {
     await page.goto("/login");
-    // Should redirect to home since no groupId is set
-    await expect(page).toHaveURL("/");
+    // Should redirect to the join page since no groupId is set
+    await expect(page).toHaveURL("/join");
   });
 
   test("shows login form when groupId is set", async ({ page }) => {
@@ -331,11 +367,11 @@ test.describe("Login Page", () => {
 });
 
 test.describe("Admin Dashboard", () => {
-  test("redirects to home if no groupId in sessionStorage", async ({
+  test("redirects to the join page if no groupId in sessionStorage", async ({
     page,
   }) => {
     await page.goto("/admin");
-    await expect(page).toHaveURL("/");
+    await expect(page).toHaveURL("/join");
   });
 
   test("shows admin login form when groupId is set", async ({ page }) => {
@@ -426,62 +462,67 @@ test.describe("Error Handling", () => {
       });
     });
 
+    await page.getByRole("checkbox", { name: /I agree/i }).check();
     await page.getByRole("button", { name: /Create Group/i }).click();
     await expect(page.getByText(/Internal server error/i)).toBeVisible();
   });
 });
 
 test.describe("Full Flow (with mocked API)", () => {
-  test("create group -> admin login -> view dashboard", async ({ page }) => {
-    // Step 1: Create a group
+  test("create group -> view dashboard", async ({ page }) => {
+    const group = {
+      id: "flow-test-group",
+      name: "Flow Test Family",
+      inviteCode: "FLW123",
+    };
     await page.goto("/create");
+    await page.route("**/api/groups/create", (route) =>
+      route.fulfill({ json: { group } })
+    );
+    await mockAdminDashboard(page, group);
 
-    await page.route("**/api/groups/create", async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          group: {
-            id: "flow-test-group",
-            name: "Flow Test Family",
-            inviteCode: "FLW123",
-          },
-        }),
-      });
-    });
-
-    await page.getByLabel(/Group Name/i).fill("Flow Test Family");
+    await page.getByLabel(/Group Name/i).fill(group.name);
     await page.getByLabel(/^Year$/i).fill("2026");
     await page.getByLabel(/^Admin Password$/i).fill("securepass123");
     await page.getByLabel(/Confirm Password/i).fill("securepass123");
+    await page.getByRole("checkbox", { name: /I agree/i }).check();
     await page.getByRole("button", { name: /Create Group/i }).click();
 
-    // Should redirect to admin login
-    await expect(page).toHaveURL(/\/admin/);
+    // Creating the group signs the organizer in and opens the dashboard
+    await expect(page).toHaveURL(/\/admin\/dashboard/);
+    await expect(
+      page.getByRole("heading", { name: /Admin Dashboard/i })
+    ).toBeVisible();
+  });
 
-    // Step 2: Admin login
-    await page.route("**/api/admin/auth", async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          group: {
-            id: "flow-test-group",
-            name: "Flow Test Family",
-            inviteCode: "FLW123",
-          },
-        }),
-      });
-    });
+  test("join group -> admin login -> view dashboard", async ({ page }) => {
+    const group = {
+      id: "flow-test-group",
+      name: "Flow Test Family",
+      inviteCode: "FLW123",
+    };
+    await page.goto("/join");
+    await page.route("**/api/groups/verify", (route) =>
+      route.fulfill({ json: { group: { ...group, year: 2026 } } })
+    );
+    await page.getByLabel(/Group Invite Code/i).fill(group.inviteCode);
+    await page.getByRole("button", { name: /Continue/i }).click();
+    await page.getByRole("button", { name: /Admin Portal/i }).click();
 
     await expect(
       page.getByRole("heading", { name: /Admin Portal/i })
     ).toBeVisible();
+    await page.route("**/api/admin/auth", (route) =>
+      route.fulfill({ json: { group } })
+    );
+    await mockAdminDashboard(page, group);
     await page.getByLabel(/Admin Password/i).fill("securepass123");
     await page.getByRole("button", { name: /Login/i }).click();
 
-    // Should redirect to admin dashboard
     await expect(page).toHaveURL(/\/admin\/dashboard/);
+    await expect(
+      page.getByRole("heading", { name: /Admin Dashboard/i })
+    ).toBeVisible();
   });
 
   test("join group -> participant login flow", async ({ page }) => {
@@ -503,7 +544,7 @@ test.describe("Full Flow (with mocked API)", () => {
     await expect(page.getByText(/Group Found!/i)).toBeVisible();
 
     // Step 2: Choose participant login
-    await page.getByRole("button", { name: /Participant Login/i }).click();
+    await page.getByRole("button", { name: /I'm a participant/i }).click();
     await expect(page).toHaveURL(/\/login/);
 
     // Login page should show the group name
@@ -521,7 +562,7 @@ test.describe("Responsive Design", () => {
 
     // Hero section should be visible
     await expect(
-      page.getByRole("heading", { name: /Free Secret Santa Generator/i })
+      page.getByRole("heading", { level: 1, name: /Secret Santa Generator/i })
     ).toBeVisible();
 
     // Create and Join links should be visible
@@ -547,13 +588,13 @@ test.describe("Responsive Design", () => {
 
     // Hero section should be visible
     await expect(
-      page.getByRole("heading", { name: /Free Secret Santa Generator/i })
+      page.getByRole("heading", { level: 1, name: /Secret Santa Generator/i })
     ).toBeVisible();
 
     // Features section should be visible
     await expect(
       page.getByRole("heading", {
-        name: /Why Choose Our Secret Santa Generator/i,
+        name: /Why Choose Our Secret Santa App/i,
       })
     ).toBeVisible();
 
@@ -573,7 +614,7 @@ test.describe("Responsive Design", () => {
     await page.goto("/create");
 
     await expect(
-      page.getByRole("heading", { name: /Create Your Secret Santa Group/i })
+      page.getByRole("heading", { name: /Create Your Group/i })
     ).toBeVisible();
     await expect(page.getByLabel(/Group Name/i)).toBeVisible();
     await expect(

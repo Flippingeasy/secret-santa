@@ -1,7 +1,9 @@
 name: release
 
-# Every push to main: typecheck + unit tests → build and push the image to GHCR
-# (tags: sha-<short> and latest). Deploy with
+# Every push to main: run ci.yml (migrations, typecheck, lint, unit and browser tests),
+# then build and push the image to GHCR (tags: sha-<short> and latest). Nothing is built
+# unless everything passes. A manual run from any branch other than main does nothing.
+# Deploy with
 # `kubectl apply -k deploy/k8s/overlays/shell-primary` and
 # `kubectl -n secretsanta rollout restart deploy/secretsanta-web`.
 
@@ -18,25 +20,13 @@ env:
   IMAGE: ghcr.io/flippingeasy/secretsanta-web
 
 jobs:
-  check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci --no-audit --no-fund
-      - run: npx prisma generate
-      - run: npx tsc --noEmit
-      - run: npm run lint
-      - run: npm test -- --ci
+  tests:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
 
   build-and-push:
-    needs: check
+    needs: tests
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

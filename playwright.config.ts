@@ -10,6 +10,8 @@ export default defineConfig({
   use: {
     baseURL: 'http://localhost:3000',
     trace: 'on-first-retry',
+    // The app registers public/sw.js, and requests it handles bypass page.route mocks.
+    serviceWorkers: 'block',
   },
   projects: [
     {
